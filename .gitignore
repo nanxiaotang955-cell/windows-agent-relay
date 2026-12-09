@@ -1,0 +1,7 @@
+# 任务单和运行结果留在本机，不进仓库
+_relay/inbox/**/*.json
+_relay/running/**/*.json
+_relay/done/**
+!_relay/done/**/.gitkeep
+deepseek-harness/enable-credentials.patch.yml
+*.log
