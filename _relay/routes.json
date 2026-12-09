@@ -1,0 +1,32 @@
+{
+  "agents": {
+    "codex": {
+      "bot": "Codex",
+      "mode": "cli"
+    },
+    "deepseek-harness": {
+      "bot": "DeepSeek Harness",
+      "mode": "cli"
+    },
+    "opencode": {
+      "bot": "OpenCode",
+      "mode": "cli"
+    },
+    "antigravity": {
+      "bot": "谷歌反重力",
+      "mode": "cli"
+    },
+    "workbuddy": {
+      "bot": "WorkBuddy",
+      "mode": "cli"
+    },
+    "hermes": {
+      "bot": "Hermes",
+      "mode": "cli"
+    },
+    "muse": {
+      "bot": "Muse",
+      "mode": "cli"
+    }
+  }
+}
