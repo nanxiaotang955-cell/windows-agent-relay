@@ -1,0 +1,7 @@
+{
+  "id": "mock-001",
+  "to": "mock",
+  "from": "Demo",
+  "task": "ping. If you can read this in the done folder for mock, the relay lifecycle works.",
+  "created": "2026-12-13T18:00:00+08:00"
+}

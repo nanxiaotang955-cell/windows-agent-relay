@@ -2,6 +2,7 @@
 _relay/inbox/**/*.json
 _relay/running/**/*.json
 _relay/done/**
+!_relay/done/**/
 !_relay/done/**/.gitkeep
 deepseek-harness/enable-credentials.patch.yml
 *.log
