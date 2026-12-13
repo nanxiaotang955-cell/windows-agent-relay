@@ -1,4 +1,4 @@
-param(
+﻿param(
   [switch]$Launch
 )
 
@@ -230,6 +230,13 @@ function Invoke-Agent {
       } catch {}
       if ($reply) { Write-Utf8 $ResultFile $reply } elseif ($r.Stdout.Trim()) { Write-Utf8 $ResultFile $r.Stdout.Trim() }
       return $r
+    }
+    'mock' {
+      $text = "# mock result`r`nagent: mock`r`nworkdir: $WorkDir`r`n`r`n$TaskText`r`n"
+      Write-Utf8 $ResultFile $text
+      Write-Utf8 $stdoutPath $text
+      Write-Utf8 $stderrPath ''
+      return [pscustomobject]@{ ExitCode = 0; Stdout = $text; Stderr = '' }
     }
     default {
       throw "未知智能体 $Agent"

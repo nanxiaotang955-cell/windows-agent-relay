@@ -27,6 +27,10 @@
     "muse": {
       "bot": "Muse",
       "mode": "cli"
+    },
+    "mock": {
+      "bot": "Mock",
+      "mode": "cli"
     }
   }
 }
