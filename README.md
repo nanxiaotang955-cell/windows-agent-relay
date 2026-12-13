@@ -1,14 +1,14 @@
-# Windows 同名智能体调用模板
+# windows-agent-relay
 
-Folder-based relay for multiple local AI agents on Windows. Drop a JSON ticket into an inbox folder, run one PowerShell router, and read the result from `done/`.
+**用文件夹给 Windows 上的多个本机 AI 智能体派活。** 把一张 JSON 任务单放进某个智能体的 `inbox` 文件夹，运行一次 PowerShell 路由脚本，再到 `done` 文件夹读结果。
 
-The `mock` slot uses that same path. The router writes the result itself, so a clone can go inbox → running → done before you install Codex, OpenCode, DeepSeek Harness, Antigravity, WorkBuddy, Hermes, or Muse.
+Folder-based relay for multiple local AI agents on Windows. Drop a JSON ticket into an agent's inbox folder, run one PowerShell router, and read the result from `done/`.
 
-同名 bot 只当前台。对某个同名 bot 说的事，写成一张任务单，放进中转站里它自己的格子。本机路由按格子，调用这台 Windows 电脑上同名的本机智能体。结果写回完成区，再由这个同名 bot 把结果回过来。
+**适合谁：** 在一台 Windows 电脑上装了多个命令行 AI 智能体（Codex、OpenCode、DeepSeek Harness、Antigravity、WorkBuddy、Hermes、Muse），想用同一种方式给它们派任务、收结果的人。
 
-电脑上的智能体不会变成同名 bot 的大脑。
+**先试什么：** 仓库自带 `mock` 格子。它走的是和其他格子相同的 inbox → running → done 路径，结果由路由脚本自己写入，所以不用安装任何智能体，克隆下来就能跑通一遍。
 
-这是一份可公开的模板。里面没有某台电脑的用户目录、接口地址、密钥和测试单。路径都相对这个仓库，或者从当前用户的应用数据目录查找。
+本仓库不含任何电脑的用户目录、接口地址、密钥或测试单。路径都相对这个仓库，或从当前用户的应用数据目录查找。
 
 ## Try the mock agent
 
@@ -75,7 +75,7 @@ windows-agent-relay/
     running/<智能体>/   已经取走、正在做
     done/<智能体>/      做完。任务单、<id>-result.md、<id>-status.json
     bin/route.ps1       路由
-    routes.json         格子和同名 bot 的对照
+    routes.json         格子对照表
   <智能体>/<任务编号>/  工作文件夹：task.md、result.md、status.json、run.log、run.err.log
   antigravity/run-agentapi.ps1
   deepseek-harness/enable-credentials.patch.example.yml
@@ -84,7 +84,7 @@ windows-agent-relay/
   LICENSE
 ```
 
-八个格子：`mock`、`codex`、`deepseek-harness`、`opencode`、`antigravity`、`workbuddy`、`hermes`、`muse`。`mock` 的结果由路由写入。其余七个格子调用本机已安装的同名智能体。
+八个格子：`mock`、`codex`、`deepseek-harness`、`opencode`、`antigravity`、`workbuddy`、`hermes`、`muse`。`mock` 的结果由路由写入。其余七个格子调用本机已安装的对应智能体，需要你先装好那个智能体。
 
 `inbox` 和 `running` 里的 json，以及 `done` 里除 `.gitkeep` 以外的文件，写在 `.gitignore` 里。运行产物留在本机。
 
@@ -126,9 +126,9 @@ powershell -File .\_relay\bin\route.ps1 -Launch
 
 下表是 `-Launch` 时 `route.ps1` 实际执行的命令。
 
-| Bot | Slot | Command |
+| 智能体 | 格子 | 命令 |
 | --- | --- | --- |
-| Mock | mock | In-process. Writes `result.md` from the ticket `task`. |
+| Mock | mock | 路由内部执行。根据任务单的 `task` 写 `result.md`。 |
 | Codex | codex | `%APPDATA%\npm\codex.cmd exec --skip-git-repo-check -m gpt-6-astra -C <workdir> -o <workdir>\result.md <task>` |
 | DeepSeek Harness | deepseek-harness | `dsh.cmd --profile headless`，若仓库里有 `deepseek-harness\enable-credentials.patch.yml` 则加上 `--patch` 指向该文件，最后附上任务正文 |
 | OpenCode | opencode | `%APPDATA%\npm\opencode.cmd run <task>` |
@@ -151,8 +151,10 @@ Codex、OpenCode、WorkBuddy 从 `%APPDATA%\npm` 启动，对应 `codex.cmd`、`
 
 DeepSeek 的覆盖文件是示例。只有桌面版凭证格式和命令行不兼容时才需要。复制 `enable-credentials.patch.example.yml` 为 `enable-credentials.patch.yml`，按你自己的提供方填写。不要把密钥写进这个文件。
 
-## 注意
+## 限制与注意
 
+- 只适用于 Windows PowerShell。其他七个格子依赖本机已安装、已登录的对应智能体；仓库不附带这些智能体。
+- 路由按文件夹派发任务，不会替智能体完成任务，也不改变智能体本身的能力。
 - Windows PowerShell 5.1 读中文脚本需要 UTF-8 BOM。这个模板里的 `.ps1` 已带 BOM。
 - 反重力的包装脚本只在调用时读取本机正在运行的服务地址和校验令牌，不把令牌写进仓库或用户环境变量。
 - Muse 走的是对接网页 muse.ai 的非官方 muse-cli。每个任务新建一个会话。
