@@ -1,0 +1,172 @@
+name: relay-mock
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  mock-lifecycle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            shell: powershell
+          - os: windows-latest
+            shell: pwsh
+          - os: ubuntu-latest
+            shell: pwsh
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Mock quickstart from the README
+        run: |
+          Copy-Item ./examples/ticket.mock.json ./_relay/inbox/mock/mock-001.json
+          $out = & ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File ./_relay/bin/route.ps1 -Launch
+          $out | Write-Output
+          if (-not ($out -match 'mock/mock-001 => finished')) { throw "expected 'mock/mock-001 => finished', got: $out" }
+          $result = Get-Content ./_relay/done/mock/mock-001-result.md -Raw -Encoding UTF8
+          if ($result -notmatch '# mock result') { throw 'result file missing heading' }
+          if ($result -notmatch 'agent: mock') { throw 'result file missing agent line' }
+          if ($result -notmatch 'ping\. If you can read this') { throw 'result file missing task text' }
+          if (-not (Test-Path ./_relay/done/mock/mock-001.json)) { throw 'ticket not moved to done' }
+          if (Test-Path ./_relay/inbox/mock/mock-001.json) { throw 'ticket still in inbox' }
+          $status = Get-Content ./_relay/done/mock/mock-001-status.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($status.status -ne 'finished') { throw "status is $($status.status)" }
+
+      - name: Resume a ticket parked in running
+        run: |
+          $utf8 = New-Object System.Text.UTF8Encoding $false
+          $parked = (Get-Content ./examples/ticket.mock.json -Raw -Encoding UTF8) -replace 'mock-001', 'mock-002'
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) '_relay/inbox/mock/mock-002.json'), $parked, $utf8)
+          $out = & ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File ./_relay/bin/route.ps1
+          $out | Write-Output
+          if (-not ($out -match 'mock/mock-002 => ready-to-launch')) { throw "expected mock-002 to park, got: $out" }
+          if (-not (Test-Path ./_relay/running/mock/mock-002.json)) { throw 'mock-002 not parked in running' }
+          $out = & ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File ./_relay/bin/route.ps1 -Launch -Resume
+          $out | Write-Output
+          if (-not ($out -match 'mock/mock-002 => finished \(resumed\)')) { throw "expected mock-002 to resume, got: $out" }
+          if (Test-Path ./_relay/running/mock/mock-002.json) { throw 'mock-002 still in running after resume' }
+          if (-not (Test-Path ./_relay/done/mock/mock-002-result.md)) { throw 'resumed result missing' }
+
+      - name: A bad ticket does not stop the other tickets
+        run: |
+          $utf8 = New-Object System.Text.UTF8Encoding $false
+          $root = (Get-Location).Path
+          [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/mock/bad-001.json'), '{bad json', $utf8)
+          [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/mock/arr-001.json'), '[{"id":"arr-001","to":"mock","task":"x"}]', $utf8)
+          $good = (Get-Content ./examples/ticket.mock.json -Raw -Encoding UTF8) -replace 'mock-001', 'mock-004'
+          [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/mock/mock-004.json'), $good, $utf8)
+          $out = & ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File ./_relay/bin/route.ps1 -Launch
+          $code = $LASTEXITCODE
+          $out | Write-Output
+          if ($code -ne 0) { throw "router exit code $code" }
+          if (-not ($out -match 'mock/bad-001 => failed')) { throw "expected bad-001 to fail, got: $out" }
+          if (-not ($out -match 'mock/arr-001 => failed')) { throw "expected arr-001 to fail, got: $out" }
+          if (-not ($out -match 'mock/mock-004 => finished')) { throw "expected mock-004 to finish, got: $out" }
+          if (-not (Test-Path ./_relay/done/mock/bad-001-status.json)) { throw 'bad-001 status missing' }
+          if (Test-Path ./_relay/inbox/mock/bad-001.json) { throw 'bad-001 still in inbox' }
+
+      - name: An unsafe ticket id stays inside the agent folder
+        run: |
+          $utf8 = New-Object System.Text.UTF8Encoding $false
+          $root = (Get-Location).Path
+          [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/mock/trav-001.json'), '{"id":"../escaped-by-id","to":"mock","task":"path probe"}', $utf8)
+          [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/mock/slash-001.json'), '{"id":"sub/dir","to":"mock","task":"slash"}', $utf8)
+          [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/mock/dot-001.json'), '{"id":"..","to":"mock","task":"dot"}', $utf8)
+          $good = (Get-Content ./examples/ticket.mock.json -Raw -Encoding UTF8) -replace 'mock-001', 'mock-005'
+          [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/mock/mock-005.json'), $good, $utf8)
+          $out = & ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File ./_relay/bin/route.ps1 -Launch
+          $code = $LASTEXITCODE
+          $out | Write-Output
+          if ($code -ne 0) { throw "router exit code $code" }
+          if (-not ($out -match 'mock/trav-001 => failed')) { throw "expected trav-001 to fail, got: $out" }
+          if (-not ($out -match 'mock/slash-001 => failed')) { throw "expected slash-001 to fail, got: $out" }
+          if (-not ($out -match 'mock/dot-001 => failed')) { throw "expected dot-001 to fail, got: $out" }
+          if (-not ($out -match 'mock/mock-005 => finished')) { throw "expected mock-005 to finish, got: $out" }
+          if (Test-Path ./escaped-by-id) { throw 'unsafe id wrote outside the agent folder' }
+          if (Test-Path ./task.md) { throw 'unsafe id wrote into the repo root' }
+          if (Test-Path ./mock/sub) { throw 'unsafe id created a nested folder' }
+          if (-not (Test-Path ./_relay/done/mock/trav-001-status.json)) { throw 'trav-001 status missing' }
+
+      - name: A missing built-in command says which command is missing
+        run: |
+          $utf8 = New-Object System.Text.UTF8Encoding $false
+          $root = (Get-Location).Path
+          $emptyAppData = Join-Path $root '_ci-empty-appdata'
+          New-Item -ItemType Directory -Force -Path (Join-Path $emptyAppData 'npm') | Out-Null
+          [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/codex/codex-miss.json'), '{"id":"codex-miss","to":"codex","task":"missing command"}', $utf8)
+          [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/opencode/opencode-miss.json'), '{"id":"opencode-miss","to":"opencode","task":"missing command"}', $utf8)
+          [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/workbuddy/workbuddy-miss.json'), '{"id":"workbuddy-miss","to":"workbuddy","task":"missing command"}', $utf8)
+          $good = (Get-Content ./examples/ticket.mock.json -Raw -Encoding UTF8) -replace 'mock-001', 'mock-006'
+          [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/mock/mock-006.json'), $good, $utf8)
+          $previousAppData = $env:APPDATA
+          $env:APPDATA = $emptyAppData
+          try {
+            $out = & ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File ./_relay/bin/route.ps1 -Launch
+            $code = $LASTEXITCODE
+          } finally {
+            $env:APPDATA = $previousAppData
+          }
+          $out | Write-Output
+          if ($code -ne 0) { throw "router exit code $code" }
+          if (-not ($out -match 'codex/codex-miss => failed')) { throw "expected codex-miss to fail, got: $out" }
+          if (-not ($out -match 'opencode/opencode-miss => failed')) { throw "expected opencode-miss to fail, got: $out" }
+          if (-not ($out -match 'workbuddy/workbuddy-miss => failed')) { throw "expected workbuddy-miss to fail, got: $out" }
+          if (-not ($out -match 'mock/mock-006 => finished')) { throw "expected mock-006 to finish, got: $out" }
+          $codexNote = (Get-Content ./_relay/done/codex/codex-miss-status.json -Raw -Encoding UTF8 | ConvertFrom-Json).note
+          $openNote = (Get-Content ./_relay/done/opencode/opencode-miss-status.json -Raw -Encoding UTF8 | ConvertFrom-Json).note
+          $wbNote = (Get-Content ./_relay/done/workbuddy/workbuddy-miss-status.json -Raw -Encoding UTF8 | ConvertFrom-Json).note
+          if ($codexNote -notmatch '找不到 Codex 命令行') { throw "codex note was: $codexNote" }
+          if ($openNote -notmatch '找不到 OpenCode 命令行') { throw "opencode note was: $openNote" }
+          if ($wbNote -notmatch '找不到 WorkBuddy 命令行') { throw "workbuddy note was: $wbNote" }
+          if ($codexNote -match 'Exception calling') { throw "codex note still has the process exception: $codexNote" }
+
+      - name: Hidden ticket names and missing results stay readable
+        run: |
+          $utf8 = New-Object System.Text.UTF8Encoding $false
+          $root = (Get-Location).Path
+          $hidden = (Get-Content ./examples/ticket.mock.json -Raw -Encoding UTF8) -replace 'mock-001', 'hidden-1'
+          [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/mock/.hidden-1.json'), $hidden, $utf8)
+          [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/mock/dotid.json'), '{"id":".dotid","to":"mock","task":"ping"}', $utf8)
+          $out = & ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File ./_relay/bin/route.ps1 -Launch
+          $code = $LASTEXITCODE
+          $out | Write-Output
+          if ($code -ne 0) { throw "router exit code $code" }
+          if (-not ($out -match 'mock/hidden-1 => finished')) { throw "expected .hidden-1.json to finish, got: $out" }
+          if (-not ($out -match 'mock/\.dotid => finished')) { throw "expected .dotid to finish, got: $out" }
+          if (Test-Path -LiteralPath ./_relay/inbox/mock/.hidden-1.json) { throw '.hidden-1.json still in inbox' }
+          if (-not (Test-Path -LiteralPath ./_relay/done/mock/visible..hidden-1.json)) { throw 'visible ticket file missing' }
+          if (-not (Test-Path -LiteralPath ./_relay/done/mock/visible..dotid-result.md)) { throw 'visible result for .dotid missing' }
+          if (-not (Test-Path -LiteralPath ./_relay/done/mock/visible..dotid-status.json)) { throw 'visible status for .dotid missing' }
+
+          $failName = 'fail-agent.ci'
+          if ($env:OS -eq 'Windows_NT') { $failName = 'fail-agent.ci.cmd' } else { $failName = 'fail-agent.ci.sh' }
+          $failPath = Join-Path $root $failName
+          if ($env:OS -eq 'Windows_NT') {
+            $failBody = "@echo off`r`necho agent refused: model quota exceeded 1>&2`r`nexit /b 3`r`n"
+          } else {
+            $failBody = "#!/bin/sh`necho 'agent refused: model quota exceeded' >&2`nexit 3`n"
+          }
+          [System.IO.File]::WriteAllText($failPath, $failBody, $utf8)
+          if ($env:OS -ne 'Windows_NT') { & chmod +x $failPath }
+          $previousDsh = $env:DSH_CMD
+          $env:DSH_CMD = $failPath
+          try {
+            [System.IO.File]::WriteAllText((Join-Path $root '_relay/inbox/deepseek-harness/fail-001.json'), '{"id":"fail-001","to":"deepseek-harness","task":"do work"}', $utf8)
+            $out = & ${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File ./_relay/bin/route.ps1 -Launch
+            $code = $LASTEXITCODE
+          } finally {
+            $env:DSH_CMD = $previousDsh
+          }
+          $out | Write-Output
+          if ($code -ne 0) { throw "router exit code $code" }
+          if (-not ($out -match 'deepseek-harness/fail-001 => failed')) { throw "expected fail-001 to fail, got: $out" }
+          $note = (Get-Content ./_relay/done/deepseek-harness/fail-001-status.json -Raw -Encoding UTF8 | ConvertFrom-Json).note
+          if ($note -notmatch '命令行退出码 3') { throw "note missing exit code: $note" }
+          if ($note -notmatch 'agent refused: model quota exceeded') { throw "note missing stderr: $note" }

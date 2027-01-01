@@ -6,3 +6,16 @@ _relay/done/**
 !_relay/done/**/.gitkeep
 deepseek-harness/enable-credentials.patch.yml
 *.log
+
+# 各格子在仓库根下的工作文件夹。智能体目录里原来的文件仍保留。
+/mock/*/
+/codex/*/
+/opencode/*/
+/antigravity/*/
+/workbuddy/*/
+/hermes/*/
+/muse/*/
+/deepseek-harness/*/
+/_ci-empty-appdata/
+/fail-agent.ci.sh
+/fail-agent.ci.cmd

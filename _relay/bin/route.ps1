@@ -1,5 +1,6 @@
 ﻿param(
-  [switch]$Launch
+  [switch]$Launch,
+  [switch]$Resume
 )
 
 $ErrorActionPreference = 'Stop'
@@ -105,6 +106,9 @@ function Find-Dsh {
 
 function Find-Hermes {
   if ($env:HERMES_EXE) { return $env:HERMES_EXE }
+  if (-not $env:APPDATA) {
+    throw '找不到 Hermes 桌面运行时。请设置环境变量 HERMES_EXE。'
+  }
   $versions = Join-Path $env:APPDATA 'cn.org.hermesagent.desktop\runtime\versions'
   if (Test-Path $versions) {
     $found = Get-ChildItem $versions -Recurse -Filter 'hermes-agent-cn-runtime-win32-x64.exe' -ErrorAction SilentlyContinue |
@@ -120,14 +124,132 @@ function Find-Muse {
   $cmd = Get-Command muse-cli.exe -ErrorAction SilentlyContinue
   if (-not $cmd) { $cmd = Get-Command muse-cli -ErrorAction SilentlyContinue }
   if ($cmd) { return $cmd.Source }
-  $scripts = Join-Path $env:APPDATA 'Python'
-  if (Test-Path $scripts) {
-    $found = Get-ChildItem $scripts -Recurse -Filter 'muse-cli.exe' -ErrorAction SilentlyContinue |
-      Sort-Object LastWriteTime -Descending |
-      Select-Object -First 1
-    if ($found) { return $found.FullName }
+  if ($env:APPDATA) {
+    $scripts = Join-Path $env:APPDATA 'Python'
+    if (Test-Path $scripts) {
+      $found = Get-ChildItem $scripts -Recurse -Filter 'muse-cli.exe' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+      if ($found) { return $found.FullName }
+    }
   }
   throw '找不到 muse-cli。请设置环境变量 MUSE_CLI。'
+}
+
+function Get-NpmCommandPath([string]$FileName) {
+  if (-not $env:APPDATA) { return $null }
+  return Join-Path (Join-Path $env:APPDATA 'npm') $FileName
+}
+
+function Assert-NpmCommand([string]$Label, [string]$FileName) {
+  $cmdPath = Get-NpmCommandPath $FileName
+  if (-not $cmdPath -or -not (Test-Path -LiteralPath $cmdPath)) {
+    $shown = '%APPDATA%\npm\' + $FileName
+    if ($cmdPath) { $shown = $cmdPath }
+    throw "找不到 $Label 命令行：$shown。请先安装 $Label，或确认该文件存在。"
+  }
+  return $cmdPath
+}
+
+function Format-NoResultNote {
+  param(
+    [string]$Prefix = '',
+    $Run
+  )
+  $exitCode = $null
+  if ($Run) { $exitCode = $Run.ExitCode }
+  if ($null -ne $exitCode -and $exitCode -ne 0) {
+    $note = "${Prefix}命令行退出码 $exitCode，没有写出结果。"
+  } else {
+    $note = "${Prefix}命令行结束了，但没有拿到回复。"
+  }
+  $err = ''
+  if ($Run -and $null -ne $Run.Stderr) { $err = [string]$Run.Stderr }
+  $err = $err.Trim()
+  if ($err) {
+    $flat = ($err -replace '\s+', ' ').Trim()
+    if ($flat.Length -gt 400) { $flat = $flat.Substring(0, 400) + '…' }
+    $note = $note + " stderr: $flat"
+  }
+  return $note
+}
+
+function Get-VisibleName([string]$Name) {
+  # On Linux and macOS, a file or folder whose name starts with a dot is hidden.
+  # Prefix those names with visible. Names that already start with visible. are
+  # prefixed too, so two different ids cannot share one output name.
+  if ([string]::IsNullOrEmpty($Name)) { return $Name }
+  if ($Name.StartsWith('.') -or $Name.StartsWith('visible.')) {
+    return 'visible.' + $Name
+  }
+  return $Name
+}
+
+function Resolve-TicketWorkDir([string]$AgentRoot, [string]$Id) {
+  $stem = Get-VisibleName $Id
+  $visible = Join-Path $AgentRoot $stem
+  if ($stem -eq $Id) { return $visible }
+  $legacy = Join-Path $AgentRoot $Id
+  $visibleStatus = Join-Path $visible 'status.json'
+  $legacyStatus = Join-Path $legacy 'status.json'
+  if (-not (Test-Path -LiteralPath $visibleStatus) -and (Test-Path -LiteralPath $legacyStatus)) {
+    return $legacy
+  }
+  return $visible
+}
+
+function Test-SafeTicketId([string]$Id) {
+  if ([string]::IsNullOrWhiteSpace($Id)) { return $false }
+  if ($Id -eq '.' -or $Id -eq '..') { return $false }
+  if ($Id.IndexOfAny([char[]]@([char]'/', [char]'\', [char]':', [char]'*', [char]'?', [char]'"', [char]'<', [char]'>', [char]'|')) -ge 0) { return $false }
+  foreach ($ch in $Id.ToCharArray()) {
+    if ([int]$ch -lt 32) { return $false }
+  }
+  if ($Id.EndsWith('.') -or $Id.EndsWith(' ')) { return $false }
+  $stem = ($Id -split '\.')[0]
+  $reserved = @('CON','PRN','AUX','NUL','COM1','COM2','COM3','COM4','COM5','COM6','COM7','COM8','COM9','LPT1','LPT2','LPT3','LPT4','LPT5','LPT6','LPT7','LPT8','LPT9')
+  if ($reserved -contains $stem.ToUpperInvariant()) { return $false }
+  return $true
+}
+
+function Read-TicketObject([string]$TicketPath) {
+  $rawTicket = Get-Content -Raw -Encoding UTF8 -LiteralPath $TicketPath
+  if ($null -eq $rawTicket -or -not $rawTicket.Trim()) {
+    throw '任务单不是一个 JSON 对象。/ Ticket is not a JSON object.'
+  }
+  if (-not $rawTicket.TrimStart().StartsWith('{')) {
+    throw '任务单不是一个 JSON 对象。/ Ticket is not a JSON object.'
+  }
+  $ticket = $rawTicket | ConvertFrom-Json -ErrorAction Stop
+  if ($null -eq $ticket -or $ticket -is [System.Array] -or $ticket -isnot [System.Management.Automation.PSCustomObject]) {
+    throw '任务单不是一个 JSON 对象。/ Ticket is not a JSON object.'
+  }
+  return $ticket
+}
+
+function Move-FailedTicket {
+  param(
+    [string]$Agent,
+    [string]$TicketPath,
+    [string]$TicketName,
+    [string]$Id,
+    [string]$Note
+  )
+  $safeName = [IO.Path]::GetFileNameWithoutExtension($TicketName)
+  $statusStem = Get-VisibleName $safeName
+  $doneDir = Join-Path $relay "done\$Agent"
+  New-Item -ItemType Directory -Force -Path $doneDir | Out-Null
+  Move-Item -Force -LiteralPath $TicketPath -Destination (Join-Path $doneDir (Get-VisibleName $TicketName))
+  $badStatus = [ordered]@{
+    id = $Id
+    to = $Agent
+    status = 'failed'
+    workdir = $null
+    note = $Note
+    updated = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
+  }
+  Write-Utf8 (Join-Path $doneDir "$statusStem-status.json") ($badStatus | ConvertTo-Json)
+  return "$Agent/$safeName => failed"
 }
 
 function Invoke-Agent {
@@ -140,20 +262,21 @@ function Invoke-Agent {
 
   $stdoutPath = Join-Path $WorkDir 'run.log'
   $stderrPath = Join-Path $WorkDir 'run.err.log'
-  $npm = Join-Path $env:APPDATA 'npm'
 
   switch ($Agent) {
     'codex' {
-      $r = Invoke-Captured -FilePath (Join-Path $npm 'codex.cmd') -ArgumentList @(
+      $codexCmd = Assert-NpmCommand 'Codex' 'codex.cmd'
+      $r = Invoke-Captured -FilePath $codexCmd -ArgumentList @(
         'exec', '--skip-git-repo-check', '-m', 'gpt-6-astra', '-C', $WorkDir, '-o', $ResultFile, $TaskText
       ) -WorkDir $WorkDir -StdoutPath $stdoutPath -StderrPath $stderrPath -TimeoutSec 240
-      if (-not (Test-Path $ResultFile) -and $r.Stdout.Trim()) {
+      if (-not (Test-Path -LiteralPath $ResultFile) -and $r.Stdout.Trim()) {
         Write-Utf8 $ResultFile $r.Stdout.Trim()
       }
       return $r
     }
     'opencode' {
-      $r = Invoke-Captured -FilePath (Join-Path $npm 'opencode.cmd') -ArgumentList @(
+      $opencodeCmd = Assert-NpmCommand 'OpenCode' 'opencode.cmd'
+      $r = Invoke-Captured -FilePath $opencodeCmd -ArgumentList @(
         'run', $TaskText
       ) -WorkDir $WorkDir -StdoutPath $stdoutPath -StderrPath $stderrPath -TimeoutSec 240
       if ($r.Stdout.Trim()) { Write-Utf8 $ResultFile $r.Stdout.Trim() }
@@ -162,15 +285,16 @@ function Invoke-Agent {
     'deepseek-harness' {
       $dsh = Find-Dsh
       $patch = Join-Path $agentsRoot 'deepseek-harness\enable-credentials.patch.yml'
-      $args = @('--profile', 'headless')
-      if (Test-Path -LiteralPath $patch) { $args += @('--patch', $patch) }
-      $args += $TaskText
-      $r = Invoke-Captured -FilePath $dsh -ArgumentList $args -WorkDir $WorkDir -StdoutPath $stdoutPath -StderrPath $stderrPath -TimeoutSec 240
+      $dshArgs = @('--profile', 'headless')
+      if (Test-Path -LiteralPath $patch) { $dshArgs += @('--patch', $patch) }
+      $dshArgs += $TaskText
+      $r = Invoke-Captured -FilePath $dsh -ArgumentList $dshArgs -WorkDir $WorkDir -StdoutPath $stdoutPath -StderrPath $stderrPath -TimeoutSec 240
       if ($r.Stdout.Trim()) { Write-Utf8 $ResultFile $r.Stdout.Trim() }
       return $r
     }
     'workbuddy' {
-      $r = Invoke-Captured -FilePath (Join-Path $npm 'codebuddy.cmd') -ArgumentList @(
+      $workbuddyCmd = Assert-NpmCommand 'WorkBuddy' 'codebuddy.cmd'
+      $r = Invoke-Captured -FilePath $workbuddyCmd -ArgumentList @(
         '-p', $TaskText
       ) -WorkDir $WorkDir -StdoutPath $stdoutPath -StderrPath $stderrPath -TimeoutSec 240
       if ($r.Stdout.Trim()) { Write-Utf8 $ResultFile $r.Stdout.Trim() }
@@ -180,6 +304,7 @@ function Invoke-Agent {
       $hermes = Find-Hermes
       $hermesHome = $env:HERMES_HOME
       if (-not $hermesHome) {
+        if (-not $env:APPDATA) { throw '找不到 Hermes 主目录。请设置环境变量 HERMES_HOME。' }
         $hermesHome = Join-Path $env:APPDATA 'cn.org.hermesagent.desktop\runtime\hermes-home'
       }
       $r = Invoke-Captured -FilePath $hermes -ArgumentList @(
@@ -244,6 +369,79 @@ function Invoke-Agent {
   }
 }
 
+function Invoke-TicketLaunch {
+  param(
+    [string]$Agent,
+    $Cfg,
+    [string]$TaskText,
+    [string]$WorkDir,
+    [string]$Prefix = ''
+  )
+  $resultFile = Join-Path $WorkDir 'result.md'
+  $status = 'failed'
+  $note = ''
+  if ($Cfg.mode -eq 'cli') {
+    try {
+      if (Test-Path -LiteralPath $resultFile) { Remove-Item -LiteralPath $resultFile -Force }
+      $run = Invoke-Agent -Agent $Agent -TaskText $TaskText -WorkDir $WorkDir -ResultFile $resultFile
+      if ((Test-Path -LiteralPath $resultFile) -and ((Get-Item -LiteralPath $resultFile).Length -gt 0)) {
+        $status = 'finished'
+        if ($Prefix) {
+          $note = $Prefix + '本机智能体已回复，结果在任务文件夹的 result.md。'
+        } else {
+          $note = '本机智能体已回复，结果在任务文件夹的 result.md。'
+        }
+      } else {
+        $status = 'failed'
+        $note = Format-NoResultNote -Prefix $Prefix -Run $run
+      }
+    } catch {
+      $status = 'failed'
+      $note = $Prefix + $_.Exception.Message
+    }
+  }
+  return [pscustomobject]@{ Status = $status; Note = $note; ResultFile = $resultFile }
+}
+
+function Write-TicketStatus {
+  param(
+    [string]$Id,
+    [string]$Agent,
+    [string]$Status,
+    [string]$WorkDir,
+    [string]$Note
+  )
+  $statusObj = [ordered]@{
+    id = $Id
+    to = $Agent
+    status = $Status
+    workdir = $WorkDir
+    note = $Note
+    updated = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
+  }
+  return ($statusObj | ConvertTo-Json)
+}
+
+function Move-FinishedTicket {
+  param(
+    [string]$Agent,
+    [string]$Id,
+    [string]$TicketPath,
+    [string]$TicketName,
+    [string]$WorkDir,
+    [string]$StatusJson
+  )
+  $doneDir = Join-Path $relay "done\$Agent"
+  New-Item -ItemType Directory -Force -Path $doneDir | Out-Null
+  Move-Item -Force -LiteralPath $TicketPath -Destination (Join-Path $doneDir (Get-VisibleName $TicketName))
+  $resultSrc = Join-Path $WorkDir 'result.md'
+  $stem = Get-VisibleName $Id
+  if (Test-Path -LiteralPath $resultSrc) {
+    Copy-Item -Force -LiteralPath $resultSrc -Destination (Join-Path $doneDir "$stem-result.md")
+  }
+  Write-Utf8 (Join-Path $doneDir "$stem-status.json") $StatusJson
+}
+
 $claimed = @()
 
 foreach ($agentProp in $routes.agents.PSObject.Properties) {
@@ -252,19 +450,36 @@ foreach ($agentProp in $routes.agents.PSObject.Properties) {
   $inbox = Join-Path $relay "inbox\$agent"
   if (-not (Test-Path $inbox)) { continue }
 
-  Get-ChildItem -Path $inbox -Filter '*.json' -File | ForEach-Object {
+  # -Force: on Linux and macOS, Get-ChildItem treats a name that starts with a dot as hidden.
+  Get-ChildItem -Path $inbox -Filter '*.json' -File -Force | ForEach-Object {
     $ticketPath = $_.FullName
     $ticketName = $_.Name
-    $ticket = Get-Content -Raw -Encoding UTF8 $ticketPath | ConvertFrom-Json
+    $ticket = $null
+    try {
+      $ticket = Read-TicketObject $ticketPath
+    } catch {
+      $rejectNote = $_.Exception.Message
+      if ($rejectNote -notmatch '任务单不是') {
+        $rejectNote = '任务单不是有效的 JSON，没有处理。/ Ticket is not valid JSON and was not processed. ' + $rejectNote
+      }
+      $claimed += Move-FailedTicket -Agent $agent -TicketPath $ticketPath -TicketName $ticketName -Id ([IO.Path]::GetFileNameWithoutExtension($ticketName)) -Note $rejectNote
+      return
+    }
+
     $id = [string]$ticket.id
     if (-not $id) { $id = [IO.Path]::GetFileNameWithoutExtension($ticketName) }
+    if (-not (Test-SafeTicketId $id)) {
+      $note = "任务单 id 不能当作一个文件夹名，没有处理，也没有在智能体目录之外写文件。/ Ticket id is not a single folder name, so it was not processed and nothing was written outside the agent folder. id=$id"
+      $claimed += Move-FailedTicket -Agent $agent -TicketPath $ticketPath -TicketName $ticketName -Id $id -Note $note
+      return
+    }
     $to = [string]$ticket.to
     if ($to -and $to -ne $agent) {
       Write-Output "SKIP $id : ticket says to=$to but sits in inbox\$agent"
       return
     }
 
-    $workdir = Join-Path $agentsRoot "$agent\$id"
+    $workdir = Resolve-TicketWorkDir (Join-Path $agentsRoot $agent) $id
     New-Item -ItemType Directory -Force -Path $workdir | Out-Null
 
     $taskText = [string]$ticket.task
@@ -274,57 +489,102 @@ foreach ($agentProp in $routes.agents.PSObject.Properties) {
     $runningDir = Join-Path $relay "running\$agent"
     New-Item -ItemType Directory -Force -Path $runningDir | Out-Null
     $runningPath = Join-Path $runningDir $ticketName
-    Move-Item -Force $ticketPath $runningPath
+    Move-Item -Force -LiteralPath $ticketPath -Destination $runningPath
 
     $status = 'waiting-for-agent'
     $note = '任务已放进任务文件夹，这次没有拉起智能体。'
 
     if ($cfg.mode -eq 'cli' -and $Launch) {
-      $resultFile = Join-Path $workdir 'result.md'
-      try {
-        $run = Invoke-Agent -Agent $agent -TaskText $taskText -WorkDir $workdir -ResultFile $resultFile
-        if ((Test-Path $resultFile) -and ((Get-Item $resultFile).Length -gt 0)) {
-          $status = 'finished'
-          $note = '本机智能体已回复，结果在任务文件夹的 result.md。'
-        } elseif ($run -and $run.ExitCode -ne 0) {
-          $status = 'failed'
-          $note = "命令行退出码 $($run.ExitCode)，没有写出结果。"
-        } else {
-          $status = 'failed'
-          $note = '命令行结束了，但没有拿到回复。'
-        }
-      } catch {
-        $status = 'failed'
-        $note = $_.Exception.Message
-      }
+      $launched = Invoke-TicketLaunch -Agent $agent -Cfg $cfg -TaskText $taskText -WorkDir $workdir
+      $status = $launched.Status
+      $note = $launched.Note
     } elseif ($cfg.mode -eq 'cli') {
       $status = 'ready-to-launch'
       $note = '有命令行，但这次没有加 -Launch，所以没有拉起智能体。'
     }
 
-    $statusObj = [ordered]@{
-      id = $id
-      to = $agent
-      status = $status
-      workdir = $workdir
-      note = $note
-      updated = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
-    }
-    $statusJson = $statusObj | ConvertTo-Json
+    $statusJson = Write-TicketStatus -Id $id -Agent $agent -Status $status -WorkDir $workdir -Note $note
     Write-Utf8 (Join-Path $workdir 'status.json') $statusJson
 
     if ($status -eq 'finished' -or $status -eq 'failed') {
-      $doneDir = Join-Path $relay "done\$agent"
-      New-Item -ItemType Directory -Force -Path $doneDir | Out-Null
-      Move-Item -Force $runningPath (Join-Path $doneDir $ticketName)
-      $resultSrc = Join-Path $workdir 'result.md'
-      if (Test-Path $resultSrc) {
-        Copy-Item -Force $resultSrc (Join-Path $doneDir "$id-result.md")
-      }
-      Write-Utf8 (Join-Path $doneDir "$id-status.json") $statusJson
+      Move-FinishedTicket -Agent $agent -Id $id -TicketPath $runningPath -TicketName $ticketName -WorkDir $workdir -StatusJson $statusJson
     }
 
     $claimed += "$agent/$id => $status"
+  }
+}
+
+if ($Resume) {
+  foreach ($agentProp in $routes.agents.PSObject.Properties) {
+    $agent = $agentProp.Name
+    $cfg = $agentProp.Value
+    $runningDir = Join-Path $relay "running\$agent"
+    if (-not (Test-Path $runningDir)) { continue }
+
+    foreach ($file in @(Get-ChildItem -Path $runningDir -Filter '*.json' -File -Force)) {
+      $runningPath = $file.FullName
+      $ticketName = $file.Name
+      $ticket = $null
+      try {
+        $ticket = Read-TicketObject $runningPath
+      } catch {
+        $rejectNote = $_.Exception.Message
+        if ($rejectNote -notmatch '任务单不是') {
+          $rejectNote = '任务单不是有效的 JSON，没有处理。/ Ticket is not valid JSON and was not processed. ' + $rejectNote
+        }
+        $claimed += Move-FailedTicket -Agent $agent -TicketPath $runningPath -TicketName $ticketName -Id ([IO.Path]::GetFileNameWithoutExtension($ticketName)) -Note $rejectNote
+        continue
+      }
+
+      $id = [string]$ticket.id
+      if (-not $id) { $id = [IO.Path]::GetFileNameWithoutExtension($ticketName) }
+      if (-not (Test-SafeTicketId $id)) {
+        $note = "任务单 id 不能当作一个文件夹名，没有处理，也没有在智能体目录之外写文件。/ Ticket id is not a single folder name, so it was not processed and nothing was written outside the agent folder. id=$id"
+        $claimed += Move-FailedTicket -Agent $agent -TicketPath $runningPath -TicketName $ticketName -Id $id -Note $note
+        continue
+      }
+
+      $workdir = Resolve-TicketWorkDir (Join-Path $agentsRoot $agent) $id
+      $statusPath = Join-Path $workdir 'status.json'
+      $prev = $null
+      if (Test-Path -LiteralPath $statusPath) {
+        try { $prev = [string]((Get-Content -Raw -Encoding UTF8 -LiteralPath $statusPath | ConvertFrom-Json).status) } catch { $prev = $null }
+      }
+      if ($prev -ne 'ready-to-launch' -and $prev -ne 'waiting-for-agent') {
+        $shown = 'unknown'
+        if ($prev) { $shown = $prev }
+        $claimed += "$agent/$id => skipped (status in running is $shown, not resumed)"
+        continue
+      }
+
+      $to = [string]$ticket.to
+      if ($to -and $to -ne $agent) {
+        $claimed += "SKIP $id : ticket says to=$to but sits in running\$agent"
+        continue
+      }
+
+      New-Item -ItemType Directory -Force -Path $workdir | Out-Null
+      $taskText = [string]$ticket.task
+      $taskFile = Join-Path $workdir 'task.md'
+      if (-not (Test-Path -LiteralPath $taskFile)) {
+        Write-Utf8 $taskFile ("# 任务 $id`r`n`r`n派给：$agent`r`n`r`n$taskText`r`n")
+      }
+
+      if ($cfg.mode -ne 'cli') {
+        $claimed += "$agent/$id => $prev (slot is not cli mode, resume does not launch it)"
+        continue
+      }
+      if (-not $Launch) {
+        $claimed += "$agent/$id => $prev (resume also needs -Launch)"
+        continue
+      }
+
+      $launched = Invoke-TicketLaunch -Agent $agent -Cfg $cfg -TaskText $taskText -WorkDir $workdir -Prefix '续跑：'
+      $statusJson = Write-TicketStatus -Id $id -Agent $agent -Status $launched.Status -WorkDir $workdir -Note $launched.Note
+      Write-Utf8 $statusPath $statusJson
+      Move-FinishedTicket -Agent $agent -Id $id -TicketPath $runningPath -TicketName $ticketName -WorkDir $workdir -StatusJson $statusJson
+      $claimed += "$agent/$id => $($launched.Status) (resumed)"
+    }
   }
 }
 
