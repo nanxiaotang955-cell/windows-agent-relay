@@ -122,10 +122,12 @@ jobs:
           $codexNote = (Get-Content ./_relay/done/codex/codex-miss-status.json -Raw -Encoding UTF8 | ConvertFrom-Json).note
           $openNote = (Get-Content ./_relay/done/opencode/opencode-miss-status.json -Raw -Encoding UTF8 | ConvertFrom-Json).note
           $wbNote = (Get-Content ./_relay/done/workbuddy/workbuddy-miss-status.json -Raw -Encoding UTF8 | ConvertFrom-Json).note
-          if ($codexNote -notmatch '找不到 Codex 命令行') { throw "codex note was: $codexNote" }
-          if ($openNote -notmatch '找不到 OpenCode 命令行') { throw "opencode note was: $openNote" }
-          if ($wbNote -notmatch '找不到 WorkBuddy 命令行') { throw "workbuddy note was: $wbNote" }
+          # Keep these checks ASCII. Windows PowerShell 5.1 reads the Actions temp script as the system code page.
+          if ($codexNote -notmatch 'Codex' -or $codexNote -notmatch 'codex\.cmd') { throw "codex note was: $codexNote" }
+          if ($openNote -notmatch 'OpenCode' -or $openNote -notmatch 'opencode\.cmd') { throw "opencode note was: $openNote" }
+          if ($wbNote -notmatch 'WorkBuddy' -or $wbNote -notmatch 'codebuddy\.cmd') { throw "workbuddy note was: $wbNote" }
           if ($codexNote -match 'Exception calling') { throw "codex note still has the process exception: $codexNote" }
+          if ($codexNote -match 'Cannot start process') { throw "codex note still has the process start error: $codexNote" }
 
       - name: Hidden ticket names and missing results stay readable
         run: |
@@ -168,5 +170,5 @@ jobs:
           if ($code -ne 0) { throw "router exit code $code" }
           if (-not ($out -match 'deepseek-harness/fail-001 => failed')) { throw "expected fail-001 to fail, got: $out" }
           $note = (Get-Content ./_relay/done/deepseek-harness/fail-001-status.json -Raw -Encoding UTF8 | ConvertFrom-Json).note
-          if ($note -notmatch '命令行退出码 3') { throw "note missing exit code: $note" }
+          if ($note -notmatch '\b3\b') { throw "note missing exit code: $note" }
           if ($note -notmatch 'agent refused: model quota exceeded') { throw "note missing stderr: $note" }
